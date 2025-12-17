@@ -5,25 +5,44 @@ import sys
 import torch
 import random
 import threading
+import argparse
+
+
+def get_parser():
+    """
+    创建命令行参数解析器
+    """
+    parser = argparse.ArgumentParser(description="显卡监控与显存占用工具")
+
+    # GPU相关参数
+    parser.add_argument('--gpu_ids', type=int, nargs='+', default=[5], help='监控的GPU编号列表 (默认: [5])')
+    parser.add_argument('--memory', type=int, default=3000, help='显存阈值(MB)，低于此值视为"空闲" (默认: 3000)')
+    parser.add_argument('--idle_duration', type=int, default=10, help='持续空闲时间(秒)，超过此时间启动占用程序 (默认: 10)')
+    parser.add_argument('--occupy_size', type=int, default=50000, help='占用显存大小(MB)，-1表示占用所有剩余显存 (默认: 50000)')
+    parser.add_argument('--enable_computation', action='store_true', default=True, help='是否启用计算以提高显存利用率 (默认: 开启)')
+
+    return parser
+
+
+parser = get_parser()
+args = parser.parse_args()
 
 # ================= 配置区域 =================
 # 监控的 GPU 编号列表
-GPU_IDS = [4, 5]  # 根据您的日志，将默认值改为 [4, 5]
+GPU_IDS = args.gpu_ids  # 根据您的日志，将默认值改为 [4, 5]
 
 # 显存阈值 (MB)。如果显存使用量低于这个值，视为"空闲"
 # 建议设置得比系统基础占用稍高一点，例如 1000MB 或 2000MB
-MEMORY_THRESHOLD_MB = 2000
-
+MEMORY_THRESHOLD_MB = args.memory
 # 持续空闲时间 (秒)。
 # 只有连续空闲超过这个时间，才会启动占用程序
-IDLE_DURATION_SECONDS = 0
+IDLE_DURATION_SECONDS = args.idle_duration
 
 # 占用显存的大小 (MB)。启动 Nahida 后占用多少显存
 # 设置为 -1 则尝试占用剩余所有显存
-OCCUPY_SIZE_MB = 70000
-
+OCCUPY_SIZE_MB = args.occupy_size
 # 是否启用计算以提高显存利用率
-ENABLE_COMPUTATION = True
+ENABLE_COMPUTATION = args.enable_computation
 # ===========================================
 
 # 存储每个GPU的状态信息
@@ -40,11 +59,7 @@ def get_gpu_memory_used(gpu_id):
     """
     try:
         # 兼容 Unix/Linux 环境
-        result = subprocess.check_output(
-            ['nvidia-smi', '--query-gpu=memory.used', '--format=csv,nounits,noheader', f'--id={gpu_id}'], 
-            encoding='utf-8', 
-            stderr=subprocess.PIPE
-        )
+        result = subprocess.check_output(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,nounits,noheader', f'--id={gpu_id}'], encoding='utf-8', stderr=subprocess.PIPE)
         return int(result.strip())
     except subprocess.CalledProcessError as e:
         print(f"获取 GPU {gpu_id} 显存信息失败 (nvidia-smi 错误): {e}")
@@ -65,7 +80,7 @@ def occupy_multi_gpu_memory_with_computation(gpu_ids, target_gb_per_gpu, enable_
 
     tensors_on_gpus = []
     threads = []
-    
+
     # 临时字典用于本次操作的 flags 和 threads，结束后合并到全局
     temp_occupied_tensors = {}
     temp_computation_threads = {}
@@ -77,9 +92,9 @@ def occupy_multi_gpu_memory_with_computation(gpu_ids, target_gb_per_gpu, enable_
             continue
 
         device = torch.device(f"cuda:{gpu_id}")
-        
+
         # 确保清理旧资源，防止重复分配
-        release_gpu_resources([gpu_id]) 
+        release_gpu_resources([gpu_id])
 
         # 计算目标字节数
         target_bytes = int(target_gb_per_gpu * 1024**3 * 0.99)
@@ -99,23 +114,19 @@ def occupy_multi_gpu_memory_with_computation(gpu_ids, target_gb_per_gpu, enable_
                 stop_flag = threading.Event()
                 temp_stop_flags[gpu_id] = stop_flag
 
-                compute_thread = threading.Thread(
-                    target=random_computation_worker, 
-                    args=(gpu_id, large_tensor, stop_flag), 
-                    daemon=True
-                )
+                compute_thread = threading.Thread(target=random_computation_worker, args=(gpu_id, large_tensor, stop_flag), daemon=True)
                 temp_computation_threads[gpu_id] = compute_thread
                 compute_thread.start()
                 print(f"GPU {gpu_id} 计算线程已启动")
 
         except RuntimeError as e:
             print(f"GPU {gpu_id} 显存分配失败: {e}")
-        
+
     # 将临时资源合并到全局字典
     occupied_tensors.update(temp_occupied_tensors)
     computation_threads.update(temp_computation_threads)
     stop_flags.update(temp_stop_flags)
-    
+
     if temp_occupied_tensors:
         print(f"所有显存分配完成，实际占用以 nvidia-smi 显示为准")
         return True
@@ -196,13 +207,13 @@ def release_gpu_resources(gpu_ids):
             # 设置一个等待超时时间
             computation_threads[gpu_id].join(timeout=2)
             if computation_threads[gpu_id].is_alive():
-                 print(f"警告: GPU {gpu_id} 计算线程未能及时停止。")
+                print(f"警告: GPU {gpu_id} 计算线程未能及时停止。")
 
     # 删除张量，显式清除引用
     for gpu_id in gpu_ids:
         if gpu_id in occupied_tensors:
             del occupied_tensors[gpu_id]
-    
+
     # 清理记录
     for gpu_id in gpu_ids:
         if gpu_id in stop_flags:
@@ -210,7 +221,7 @@ def release_gpu_resources(gpu_ids):
         if gpu_id in computation_threads:
             del computation_threads[gpu_id]
         if gpu_id in occupied_tensors:
-            pass # 已经删除了，不需要再次操作
+            pass  # 已经删除了，不需要再次操作
 
     # 清理CUDA缓存
     torch.cuda.empty_cache()
@@ -258,22 +269,17 @@ def main():
     # 检查 PyTorch 是否可用
     try:
         if not torch.cuda.is_available() and any(id < 0 for id in GPU_IDS):
-             print("警告: CUDA 不可用，但您配置了 GPU_IDS。本脚本可能无法正常工作。")
+            print("警告: CUDA 不可用，但您配置了 GPU_IDS。本脚本可能无法正常工作。")
     except NameError:
-         print("错误: 需要安装 pytorch 才能运行此脚本。")
-         sys.exit(1)
-
+        print("错误: 需要安装 pytorch 才能运行此脚本。")
+        sys.exit(1)
 
     print(f"🛡️  多显卡守卫模式已开启 | 目标 GPUs: {GPU_IDS}")
     print(f"📉 触发条件: 显存 < {MEMORY_THRESHOLD_MB}MB 持续 {IDLE_DURATION_SECONDS} 秒")
 
     # 初始化GPU状态
     for gpu_id in GPU_IDS:
-        gpu_states[gpu_id] = {
-            'low_usage_start_time': None, 
-            'is_occupied': False,
-            'last_print_time': 0 # 用于控制状态打印频率
-        }
+        gpu_states[gpu_id] = {'low_usage_start_time': None, 'is_occupied': False, 'last_print_time': 0}  # 用于控制状态打印频率
 
     try:
         while True:
@@ -283,13 +289,13 @@ def main():
             for gpu_id in GPU_IDS:
                 current_used = get_gpu_memory_used(gpu_id)
                 state = gpu_states[gpu_id]
-                
+
                 # --- 状态打印 (每 10 秒) ---
-                if current_time - state.get('last_print_time', 0) >= 10: 
+                if current_time - state.get('last_print_time', 0) >= 10:
                     status = "已占用" if state['is_occupied'] else f"{current_used}MB"
                     if state['low_usage_start_time']:
-                         elapsed = int(current_time - state['low_usage_start_time'])
-                         status += f" (计时: {elapsed}s)"
+                        elapsed = int(current_time - state['low_usage_start_time'])
+                        status += f" (计时: {elapsed}s)"
                     print(f"[{datetime.datetime.now()}] GPU {gpu_id}: 状态: {status}")
                     state['last_print_time'] = current_time
 
@@ -300,16 +306,16 @@ def main():
                     if current_used < MEMORY_THRESHOLD_MB:
                         print(f"\n[{datetime.datetime.now()}] ⚠️ 检测到 GPU {gpu_id} 显存异常下降 ({current_used}MB)，可能已被外部释放/挤占，释放残余资源...")
                         # 确保清理残余
-                        release_gpu_resources([gpu_id]) 
+                        release_gpu_resources([gpu_id])
                         state['is_occupied'] = False
-                        state['low_usage_start_time'] = current_time # 立即重新开始计时
-                    
+                        state['low_usage_start_time'] = current_time  # 立即重新开始计时
+
                     # 无论如何，已占用状态下的显卡都跳过下面的空闲/高负载判断。
-                    continue 
+                    continue
                 # --- BUG 修复核心逻辑 END ---
 
                 # --- 正常监控逻辑 (仅在 is_occupied == False 时执行) ---
-                
+
                 if current_used < MEMORY_THRESHOLD_MB:
                     # 显存低于阈值 (空闲状态开始)
                     if state['low_usage_start_time'] is None:
@@ -328,7 +334,7 @@ def main():
                         if elapsed >= IDLE_DURATION_SECONDS:
                             print(f"\n[{datetime.datetime.now()}] 🚀 GPU {gpu_id} 达到触发时间！启动占用程序！")
                             success = start_nahida(gpu_id)
-                            
+
                             # 启动后，立即更新状态
                             state['low_usage_start_time'] = None
                             if success:
@@ -343,7 +349,7 @@ def main():
                         print(f"\n[{datetime.datetime.now()}] ✅ 检测到 GPU {gpu_id} 显存上升 ({current_used}MB)，重置倒计时。")
                         state['low_usage_start_time'] = None
 
-            time.sleep(1) # 每秒检查一次
+            time.sleep(1)  # 每秒检查一次
 
     except KeyboardInterrupt:
         print("\n🛑 监控已停止，正在释放资源...")
