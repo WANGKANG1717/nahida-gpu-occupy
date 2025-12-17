@@ -18,8 +18,9 @@ def get_parser():
     parser.add_argument('--gpu_ids', type=int, nargs='+', default=[5], help='监控的GPU编号列表 (默认: [5])')
     parser.add_argument('--memory', type=int, default=3000, help='显存阈值(MB)，低于此值视为"空闲" (默认: 3000)')
     parser.add_argument('--idle_duration', type=int, default=10, help='持续空闲时间(秒)，超过此时间启动占用程序 (默认: 10)')
-    parser.add_argument('--occupy_size', type=int, default=50000, help='占用显存大小(MB)，-1表示占用所有剩余显存 (默认: 50000)')
+    parser.add_argument('--occupy_size', type=int, default=50000, help='占用显存大小(MB) (默认: 50000)')
     parser.add_argument('--enable_computation', action='store_true', default=True, help='是否启用计算以提高显存利用率 (默认: 开启)')
+    parser.add_argument('--disable_computation', dest='enable_computation', action='store_false', help='禁用计算功能')
 
     return parser
 
